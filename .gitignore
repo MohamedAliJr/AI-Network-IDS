@@ -1,0 +1,82 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Runtime files
+/data/
+/logs/
+/captures/
+/live/
+/backups/
+*.db
+*.db-wal
+*.db-shm
+*.pcap
+*.pcapng
+*.log
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+config/settings.local.yaml
+*.pem
+*.key
+.ssh/
+.streamlit/secrets.toml
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+/deployment/generated/
+
+# Virtual machines
+*.vdi
+*.vmdk
+*.vhd
+*.vhdx
+*.ova
+*.ovf
+*.vbox
+*.vbox-prev
+*.qcow2
+*.iso
+Snapshots/
+
+# Datasets and runtime storage
+/datasets/
+/results/
+*.csv
+*.parquet
+*.sqlite
+*.sqlite3
+*.db-journal
+
+# Private credentials
+*.ppk
+*.pfx
+*.p12
+id_rsa
+id_ed25519
+ai_lab_monitor
+ai_lab_client
+
+# Archives and backups
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.bak
+AI-IDS-Migration-Backup-*/
+
+# Keep only the selected model artifact
+*.joblib
+!/models/model.joblib
+*.pkl
+*.pickle
