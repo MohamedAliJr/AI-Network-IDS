@@ -1,0 +1,35 @@
+monitor:
+  ssh_host: 127.0.0.1
+  ssh_port: 2224
+  ssh_user: vboxuser
+  ssh_key: ~/.ssh/ai_lab_monitor
+  remote_dir: /home/vboxuser/AI-Network-IDS/live
+  service_name: ai-flow-monitor
+receiver:
+  polling_interval: 2
+  chunk_size: 262144
+database:
+  path: data/flows.db
+model:
+  path: models/model.joblib
+inference:
+  batch_size: 100
+  polling_interval: 2
+  units:
+    duration: seconds
+    flow_iat: seconds
+    directional_iat: seconds
+    active_idle: seconds
+dashboard:
+  port: 8501
+  refresh_seconds: 3
+  health_stale_seconds: 15
+maintenance:
+  retention_days: 7
+logging:
+  directory: logs
+  max_bytes: 5242880
+  backup_count: 3
+supervisor:
+  max_restarts: 3
+  restart_delay_seconds: 3

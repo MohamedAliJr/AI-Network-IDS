@@ -1,0 +1,23 @@
+[Unit]
+Description=AI Network IDS - Live CICFlowMeter
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+Group=@GROUP@
+WorkingDirectory=@ROOT@
+Environment=PYTHONPATH=@ROOT@/vendor
+Environment=CICFLOW_ROTATE_RECORDS=1000
+ExecStart=@ROOT@/.venv/bin/python -m cicflowmeter.sniffer -i @INTERFACE@ -c @ROOT@/live/flows.csv
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGINT
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
