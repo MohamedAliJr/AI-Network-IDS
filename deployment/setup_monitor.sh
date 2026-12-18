@@ -1,117 +1,54 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-
-INTERFACE="${1:-enp0s8}"
-MONITOR_USER="$(id -un)"
-MONITOR_GROUP="$(id -gn)"
-
-if [[ "$EUID" -eq 0 ]]; then
-    echo "Run this installer as a regular user."
+if [[ "$#" != 3 ]]; then
+    echo "Usage: bash deployment/setup_monitor.sh INTERFACE JAVA_HOME CIC_PROJECT" >&2
+    exit 2
+fi
+if (( EUID == 0 )); then
+    echo "Run setup as the regular monitor account." >&2
     exit 1
 fi
 
-if [[ ! "$ROOT" =~ ^/[a-zA-Z0-9_./-]+$ ]]; then
-    echo "Unsupported installation path."
-    exit 1
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+interface=$1
+java_home="$(realpath -e -- "$2")"
+cic_project="$(realpath -e -- "$3")"
+monitor_user="$(id -un)"
+monitor_group="$(id -gn)"
+
+for path in "$root" "$java_home" "$cic_project"; do
+    [[ "$path" =~ ^/[a-zA-Z0-9_./-]+$ ]] || { echo "Unsupported path: $path" >&2; exit 1; }
+done
+[[ "$interface" =~ ^[a-zA-Z0-9_.:-]+$ ]]
+[[ "$monitor_user" =~ ^[a-zA-Z0-9_.-]+$ && "$monitor_group" =~ ^[a-zA-Z0-9_.-]+$ ]]
+ip link show dev "$interface" >/dev/null
+test -x /usr/bin/tcpdump
+test -x /usr/bin/python3
+test -x "$java_home/bin/java"
+test -f "$cic_project/build/install/CICFlowMeter/lib/CICFlowMeter-4.0.jar"
+test -f "$cic_project/jnetpcap/linux/jnetpcap-1.4.r1425/libjnetpcap.so"
+"$java_home/bin/java" -version
+/usr/bin/python3 "$root/deployment/export_java_flows.py" --help >/dev/null
+
+mkdir -p "$root/live" "$root/captures" "$root/java-export-state" "$root/deployment/generated"
+# Preserve the first installation cutoff when regenerating unit files.
+cutoff_file="$root/java-export-state/start-time"
+if [[ ! -e "$cutoff_file" ]]; then
+    date +%Y%m%d-%H%M%S > "$cutoff_file"
 fi
+start_time="$(cat -- "$cutoff_file")"
+[[ "$start_time" =~ ^[0-9]{8}-[0-9]{6}$ ]]
 
-if [[ ! "$MONITOR_USER" =~ ^[a-zA-Z0-9_.-]+$ ]] ||
-   [[ ! "$MONITOR_GROUP" =~ ^[a-zA-Z0-9_.-]+$ ]]; then
-    echo "Unsupported user or group name."
-    exit 1
-fi
+for unit in ai-lab-capture ai-flow-monitor; do
+    sed -e "s|@ROOT@|$root|g" -e "s|@USER@|$monitor_user|g" \
+        -e "s|@GROUP@|$monitor_group|g" -e "s|@INTERFACE@|$interface|g" \
+        -e "s|@JAVA_HOME@|$java_home|g" -e "s|@CIC_PROJECT@|$cic_project|g" \
+        -e "s|@START_TIME@|$start_time|g" "$root/deployment/$unit.service.in" \
+        > "$root/deployment/generated/$unit.service"
+done
 
-if [[ ! "$INTERFACE" =~ ^[a-zA-Z0-9_.:-]+$ ]]; then
-    echo "Invalid interface name."
-    exit 1
-fi
-
-echo "========================================"
-echo "     AI NETWORK IDS - MONITOR SETUP"
-echo "========================================"
-
-echo "Installation path: $ROOT"
-echo "User: $MONITOR_USER"
-echo "Interface: $INTERFACE"
-
-ip link show dev "$INTERFACE" >/dev/null
-
-echo "[OK] Monitoring interface exists"
-
-python3 -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3,13) else 1)'
-
-python3 --version
-
-test -d "$ROOT/vendor/cicflowmeter"
-test -f "$ROOT/requirements-monitor.txt"
-test -f "$ROOT/deployment/ai-flow-monitor.service.in"
-
-echo "[OK] Required files present"
-
-echo "[INFO] Creating monitoring environment..."
-
-python3 -m venv "$ROOT/.venv"
-
-PYTHON="$ROOT/.venv/bin/python"
-
-echo "[INFO] Installing monitoring dependencies..."
-
-"$PYTHON" -m pip install --quiet \
-    -r "$ROOT/requirements-monitor.txt"
-
-"$PYTHON" -m pip check
-
-echo "[OK] Dependencies verified"
-
-"$PYTHON" -m compileall -q \
-    "$ROOT/vendor/cicflowmeter"
-
-PYTHONPATH="$ROOT/vendor" "$PYTHON" - <<'PY'
-from pathlib import Path
-import importlib.util
-import numpy
-import scipy
-import scapy
-import requests
-import cicflowmeter
-
-package = Path(cicflowmeter.__file__).resolve()
-spec = importlib.util.find_spec("cicflowmeter.sniffer")
-
-assert spec is not None
-assert package.parent.name == "cicflowmeter"
-assert package.parent.parent.name == "vendor"
-
-print("CICFlowMeter:", package)
-print("NumPy:", numpy.__version__)
-print("SciPy:", scipy.__version__)
-print("Scapy:", scapy.__version__)
-print("Requests:", requests.__version__)
-print("[OK] Customized CICFlowMeter available")
-PY
-
-mkdir -p "$ROOT/live"
-mkdir -p "$ROOT/deployment/generated"
-
-sed \
-    -e "s|@ROOT@|$ROOT|g" \
-    -e "s|@USER@|$MONITOR_USER|g" \
-    -e "s|@GROUP@|$MONITOR_GROUP|g" \
-    -e "s|@INTERFACE@|$INTERFACE|g" \
-    "$ROOT/deployment/ai-flow-monitor.service.in" \
-    > "$ROOT/deployment/generated/ai-flow-monitor.service"
-
-echo "[OK] Systemd configuration generated"
-
-systemd-analyze verify \
-    "$ROOT/deployment/generated/ai-flow-monitor.service"
-
-echo "[OK] Systemd configuration verified"
-
-echo ""
-echo "[OK] MONITOR PREPARATION COMPLETE"
-echo "The existing monitoring service has not been modified."
-echo "The new service is not installed or started."
+systemd-analyze verify "$root/deployment/generated/ai-lab-capture.service" \
+    "$root/deployment/generated/ai-flow-monitor.service"
+printf 'Verified service files in %s/deployment/generated\n' "$root"
+echo "Install both generated units as administrator, then enable and start ai-flow-monitor.service."

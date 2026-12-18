@@ -11,7 +11,8 @@ receiver:
 database:
   path: data/flows.db
 model:
-  path: models/model.joblib
+  path: models/autoencoder/model.npz
+  attack_path: models/random_forest/model.joblib
 inference:
   batch_size: 100
   polling_interval: 2
@@ -24,8 +25,6 @@ dashboard:
   port: 8501
   refresh_seconds: 3
   health_stale_seconds: 15
-maintenance:
-  retention_days: 7
 logging:
   directory: logs
   max_bytes: 5242880

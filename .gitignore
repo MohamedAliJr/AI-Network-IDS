@@ -35,6 +35,7 @@ config/settings.local.yaml
 Thumbs.db
 
 /deployment/generated/
+/java-export-state/
 
 # Virtual machines
 *.vdi
@@ -75,8 +76,8 @@ ai_lab_client
 *.bak
 AI-IDS-Migration-Backup-*/
 
-# Keep only the selected model artifact
+# Model artifacts
 *.joblib
-!/models/model.joblib
+!/models/random_forest/model.joblib
 *.pkl
 *.pickle

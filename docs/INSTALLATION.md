@@ -87,78 +87,53 @@ These directories must not be committed to Git.
 
 Stop the application before replacing:
 
-    models/model.joblib
-    models/metadata.json
+    models/autoencoder/model.npz
+    models/autoencoder/metadata.json
+    models/random_forest/model.joblib
+    models/random_forest/metadata.json
 
 Use only trusted, compatible model artifacts.
 
-## 9. Debian monitoring deployment
+## 9. Java live flow export on Debian
 
-Obtain the following repository components on Debian:
+Install tcpdump, Python 3, and systemd on the monitor. Provide the lab-validated
+CICFlowMeter 4.0 build and a compatible JDK separately. The exporter expects
+the Gradle install distribution under `build/install/CICFlowMeter/lib` and
+the Linux jNetPcap native library under `jnetpcap/linux/jnetpcap-1.4.r1425`.
+Use the build that produces the flow headers expected by the IDS models.
 
-    vendor/
-    deployment/
-    requirements-monitor.txt
+From the repository on the monitor, run as the regular monitor account:
 
-Place them under ~/AI-Network-IDS.
+```bash
+bash deployment/setup_monitor.sh enp0s8 /path/to/jdk /path/to/CICFlowMeter
+```
 
-Use Debian with Python 3.13.
+Replace the interface and paths with the authorized lab settings. Setup checks
+the dependencies and generates two units in `deployment/generated/`.
+It records a cutover time so earlier captures are skipped.
 
-As the regular monitoring user, run:
+Review the generated units. From the repository root, install them as
+administrator and start the exporter:
 
-    bash deployment/setup_monitor.sh enp0s8
+```bash
+install -m 0644 deployment/generated/ai-lab-capture.service /etc/systemd/system/
+install -m 0644 deployment/generated/ai-flow-monitor.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now ai-flow-monitor.service
+systemctl is-active ai-lab-capture.service ai-flow-monitor.service
+```
 
-Replace enp0s8 with the authorized monitoring interface.
+The exporter starts the capture service as a dependency. The capture service
+publishes finalized IP-only PCAPs roughly every 30 seconds. The Java exporter
+converts them and publishes complete CSVs in `live/`. Set
+`monitor.remote_dir` in Windows settings to that directory and run
+`check.bat`. Keep captures, access keys, and runtime databases out of Git.
 
-The installer creates the monitoring environment and
-generates a systemd service configuration.
+### Updating an existing monitor
 
-For a fresh installation only, an authorized administrator
-must review and install the generated service.
-
-If sudo is unavailable, use the existing root account
-through su or the local VM console.
-
-Do not overwrite an existing monitoring service without
-backing up its configuration and historical flow files.
-
-Configure monitor.remote_dir in Windows settings.yaml
-to point to the new Linux project's live directory.
-
-Run check.bat to verify the system.
-
-Only monitor authorized networks.
-
-## 10. Deployment portability
-
-The portable systemd template is:
-
-    deployment/ai-flow-monitor.service.in
-
-The generated service configuration must be reviewed
-before installation by an authorized administrator.
-
-For a fresh installation, install the generated unit
-in /etc/systemd/system/ as ai-flow-monitor.service,
-reload systemd and enable the service.
-
-Use your actual Linux username, installation directory,
-network interface and SSH connection settings.
-
-The tracked config/settings.yaml contains the reference
-laboratory settings. Edit it locally for your environment
-and review changes before committing.
-
-The application does not currently load a separate
-settings.local.yaml override.
-
-## 11. Existing installations
-
-Do not copy historical CSV files into a different remote
-directory without migrating receiver checkpoints.
-
-Back up the database and service configuration before
-changing an existing deployment.
-
-Never share private SSH keys, captured traffic or
-personal runtime data through Git.
+Back up its service files and runtime data. If it uses an earlier
+`java-export.conf` systemd override, archive that override before installing
+the new units so it cannot replace the new exporter command. After installing
+the units, run `systemctl restart ai-lab-capture.service ai-flow-monitor.service`.
+Check both service statuses and send one normal HTTP request to confirm the
+new CSV reaches the IDS.

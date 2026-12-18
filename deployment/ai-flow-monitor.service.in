@@ -1,23 +1,17 @@
 [Unit]
-Description=AI Network IDS - Live CICFlowMeter
-Wants=network-online.target
-After=network-online.target
+Description=AI Network IDS - Java CICFlowMeter exporter
+Requires=ai-lab-capture.service
+After=ai-lab-capture.service
 
 [Service]
 Type=simple
 User=@USER@
 Group=@GROUP@
 WorkingDirectory=@ROOT@
-Environment=PYTHONPATH=@ROOT@/vendor
-Environment=CICFLOW_ROTATE_RECORDS=1000
-ExecStart=@ROOT@/.venv/bin/python -m cicflowmeter.sniffer -i @INTERFACE@ -c @ROOT@/live/flows.csv
-AmbientCapabilities=CAP_NET_RAW
-CapabilityBoundingSet=CAP_NET_RAW
+ExecStart=/usr/bin/python3 -u @ROOT@/deployment/export_java_flows.py --captures @ROOT@/captures --java-home @JAVA_HOME@ --project @CIC_PROJECT@ --live @ROOT@/live --state @ROOT@/java-export-state --since @START_TIME@
 NoNewPrivileges=yes
 Restart=on-failure
 RestartSec=5
-KillSignal=SIGINT
-TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target

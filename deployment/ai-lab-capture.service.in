@@ -1,0 +1,17 @@
+[Unit]
+Description=AI Network IDS - Rolling packet capture
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+Group=@GROUP@
+ExecStart=/bin/bash @ROOT@/deployment/capture_packets.sh @INTERFACE@ @ROOT@/captures
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+UMask=0077
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10

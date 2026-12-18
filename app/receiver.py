@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 
 import paramiko
 
+from app.capture_files import capture_time
 from app.settings import SETTINGS, project_path
 from shlex import quote
 
@@ -28,6 +29,19 @@ REQUIRED_COLUMNS = {
     "src_ip", "dst_ip", "src_port",
     "dst_port", "protocol", "timestamp"
 }
+JAVA_COLUMNS = {
+    "Src IP": "src_ip",
+    "Dst IP": "dst_ip",
+    "Src Port": "src_port",
+    "Dst Port": "dst_port",
+    "Protocol": "protocol",
+    "Timestamp": "timestamp",
+}
+JAVA_HEADER = {*JAVA_COLUMNS, "Flow ID", "Flow Duration"}
+
+
+def is_java_header(header):
+    return JAVA_HEADER.issubset(header)
 
 
 def initialize_database(db):
@@ -87,15 +101,13 @@ def connect_ssh():
 
 
 def list_remote_files(sftp):
-    """Find legacy and rotated CSV flow files."""
+    """Find production capture CSV files."""
     filenames = []
 
     for entry in sftp.listdir_attr(REMOTE_DIR):
         name = entry.filename
 
-        if name == "pilot.csv" or (
-            name.startswith("flows-") and name.endswith(".csv")
-        ):
+        if capture_time(name) is not None:
             filenames.append(name)
 
     return [
@@ -158,7 +170,7 @@ def receive_one_file(sftp, db, remote_file):
         if header is None:
             header = values
 
-            if not REQUIRED_COLUMNS.issubset(header):
+            if not (REQUIRED_COLUMNS.issubset(header) or is_java_header(header)):
                 raise ValueError(
                     f"Invalid CSV header: {remote_file}"
                 )
@@ -170,10 +182,11 @@ def receive_one_file(sftp, db, remote_file):
                 f"at byte {line_offset}"
             )
 
-        records.append((
-            line_offset,
-            dict(zip(header, values))
-        ))
+        flow = dict(zip(header, values))
+        if is_java_header(header):
+            flow.update({target: flow[source] for source, target in JAVA_COLUMNS.items()})
+            flow["extractor_revision"] = "java-cicflowmeter"
+        records.append((line_offset, flow))
 
     # Atomic transaction: records + checkpoint.
     with db:
