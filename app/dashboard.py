@@ -10,8 +10,9 @@ import altair as alt
 
 import json
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
+from app.capture_files import capture_time
 from app.settings import SETTINGS, project_path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -28,6 +29,44 @@ st.caption(
     "Live network flow monitoring and analysis"
 )
 
+
+
+def connect_filtered_flows():
+    """Scope dashboard flow queries without altering the database or health checks."""
+    db = sqlite3.connect(DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=10)
+    try:
+        now = datetime.now()
+        cutoff = now - timedelta(minutes=st.session_state.get("flow_time_range", 60))
+        source = st.session_state["traffic_source"]
+        def visible(path):
+            captured = capture_time(path)
+            return captured is not None and cutoff <= captured <= now
+
+        db.create_function("dashboard_flow_visible", 1, visible, deterministic=True)
+        scope = "" if source == "All traffic" else "AND dashboard_flow_visible(source_file)"
+        db.execute(f"""
+            CREATE TEMP VIEW flows AS
+            SELECT * FROM main.flows
+            WHERE NOT (protocol IS 0 AND dst_port IS 0
+                AND COALESCE(json_extract(features_json, '$.extractor_revision'), '') = 'java-cicflowmeter')
+            {scope}
+        """)
+        return db
+    except Exception:
+        db.close()
+        raise
+
+
+def show_traffic_filters():
+    source_column, detail_column = st.columns(2)
+    with source_column:
+        source = st.selectbox(
+            "Traffic source", ["Live traffic", "All traffic"], key="traffic_source"
+        )
+    with detail_column:
+        if source == "Live traffic":
+            labels = {5: "Last 5 minutes", 60: "Last hour", 360: "Last 6 hours", 1440: "Last 24 hours"}
+            st.selectbox("Time range", [5, 60, 360, 1440], index=1, format_func=labels.__getitem__, key="flow_time_range")
 
 
 def compact_bar_chart(data, category, x_title):
@@ -80,9 +119,8 @@ def compact_bar_chart(data, category, x_title):
 
 def show_ai_detection():
     st.subheader("AI Detection")
-    st.warning("Provisional predictions: live feature compatibility is not yet verified. A model score is not a calibrated probability of a real attack.")
     try:
-        with closing(sqlite3.connect(DB_PATH, timeout=10)) as db:
+        with closing(connect_filtered_flows()) as db:
             exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flow_predictions'").fetchone()
             if not exists:
                 st.info("No predictions table yet. Start python -m app.inference without --dry-run.")
@@ -130,7 +168,7 @@ def show_live_flows():
         return
 
     try:
-        with closing(sqlite3.connect(DB_PATH)) as db:
+        with closing(connect_filtered_flows()) as db:
             stats = db.execute("""
                 SELECT
                     COUNT(*),
@@ -224,6 +262,8 @@ def show_live_flows():
         return
 
     total, source_ips, destination_ips = stats
+    if total == 0:
+        st.info("No flows match the selected traffic source and time range.")
 
     overview_tab, traffic_tab, explorer_tab, detection_tab = st.tabs(
         [
@@ -234,7 +274,7 @@ def show_live_flows():
         ]
     )
 
-    # Original three tabs plus provisional AI detection.
+    # Dashboard sections share the selected traffic scope.
     with overview_tab:
         col1, col2, col3 = st.columns(3)
 
@@ -679,7 +719,7 @@ def show_live_flows():
         )
 
         # Retrieve matching flows from SQLite
-        with closing(sqlite3.connect(DB_PATH)) as db:
+        with closing(connect_filtered_flows()) as db:
             matching_count = db.execute(
                 f"SELECT COUNT(*) FROM flows{where_clause}",
                 params
@@ -747,7 +787,7 @@ def show_live_flows():
                 )
 
                 if selected_id is not None:
-                    with closing(sqlite3.connect(DB_PATH)) as db:
+                    with closing(connect_filtered_flows()) as db:
                         result = db.execute(
                             """
                             SELECT features_json
@@ -781,4 +821,5 @@ def show_live_flows():
         show_ai_detection()
 
 
+show_traffic_filters()
 show_live_flows()

@@ -13,17 +13,19 @@ import numpy as np
 import pandas as pd
 
 from app.settings import SETTINGS, project_path
+from app.binary_classifier import BinaryClassifier
 
 BASE = Path(__file__).resolve().parent.parent
 DEFAULT_DB = project_path(SETTINGS["database"]["path"])
 DEFAULT_MODEL = project_path(SETTINGS["model"]["path"])
+DEFAULT_ATTACK_MODEL = project_path(SETTINGS["model"]["attack_path"])
 
 # Explicit aliases from the legacy model to the customized CICFlowMeter.
 # Feature requirements are loaded from metadata.
 
 
 
-def load_model(path):
+def load_model(path, *, attack_only=False):
     path = Path(path)
 
     spec = json.loads(
@@ -35,7 +37,8 @@ def load_model(path):
     if spec["schema_version"] != 1:
         raise ValueError("Unsupported metadata schema")
 
-    if spec["artifact_format"] != "sklearn-joblib-dict":
+    artifact_format = spec["artifact_format"]
+    if artifact_format not in {"sklearn-joblib-dict", "supervised-autoencoder-npz"}:
         raise ValueError("Unsupported model format")
 
     if spec["model_file"] != path.name:
@@ -69,12 +72,16 @@ def load_model(path):
         if not set(rules["floor_features"]).issubset(features):
             raise ValueError("Invalid rounding rule")
 
-    # Load only trusted model artifacts.
-    artifact = joblib.load(path)
-    model = artifact["pipeline"]
-
-    if list(artifact["features"]) != features:
-        raise ValueError("Artifact feature order mismatch")
+    if artifact_format == "supervised-autoencoder-npz":
+        model = BinaryClassifier(path, len(features), spec["classification_threshold"])
+    else:
+        # Load only trusted model artifacts.
+        artifact = joblib.load(path)
+        model = artifact["pipeline"]
+        if list(artifact["features"]) != features:
+            raise ValueError("Artifact feature order mismatch")
+        if set(map(str, model.classes_)) != set(artifact["classes"]):
+            raise ValueError("Artifact classes mismatch")
 
     if model.n_features_in_ != len(features):
         raise ValueError("Model input dimension mismatch")
@@ -88,10 +95,13 @@ def load_model(path):
     if classes != spec["classes"]:
         raise ValueError("Model class order mismatch")
 
-    if set(classes) != set(artifact["classes"]):
-        raise ValueError("Artifact classes mismatch")
-
-    if spec["normal_class"] != "BENIGN" or "BENIGN" not in classes:
+    if attack_only:
+        if len(classes) < 2 or {"BENIGN", "MALICIOUS", "UNKNOWN_ATTACK"}.intersection(classes):
+            raise ValueError("Invalid attack classifier classes")
+        for field in ("classification_threshold", "minimum_margin"):
+            if not 0 < float(spec[field]) <= 1:
+                raise ValueError(f"Invalid attack classifier {field}")
+    elif spec["normal_class"] != "BENIGN" or "BENIGN" not in classes:
         raise ValueError("Normal class must be BENIGN")
 
     for method in ("predict", "predict_proba"):
@@ -107,6 +117,9 @@ def map_flow(raw, features, units, spec):
 
     if not isinstance(flow, dict):
         raise ValueError("Flow JSON must be an object")
+
+    if spec.get("extractor_revision") and flow.get("extractor_revision") != spec["extractor_revision"]:
+        raise ValueError("Capture has no compatible inference features. Java CICFlowMeter CSV required.")
 
     mapping = spec["feature_map"]
 
@@ -166,7 +179,27 @@ def initialize_predictions(db):
         )''')
 
 
-def classify_batch(rows, model, features, units, spec):
+def attack_verdicts(forest, features, spec):
+    probabilities = forest.predict_proba(features)
+    ordered = np.sort(probabilities, axis=1)
+    confident = (ordered[:, -1] >= spec["classification_threshold"]) & (
+        ordered[:, -1] - ordered[:, -2] >= spec["minimum_margin"])
+    winners = forest.classes_[probabilities.argmax(axis=1)]
+    verdicts = np.where(confident, winners, "UNKNOWN_ATTACK")
+    if sql_rule := spec.get("sql_injection_rule"):
+        sql_index = list(forest.classes_).index("SQL Injection")
+        others = np.delete(probabilities, sql_index, axis=1).max(axis=1)
+        sql_vote = probabilities[:, sql_index]
+        carries_payload = features["Total Length of Fwd Packet"].gt(0) & features["Total Length of Bwd Packet"].gt(0)
+        qualifies = carries_payload & (sql_vote >= sql_rule["threshold"]) & (
+            sql_vote - others >= sql_rule["minimum_margin"])
+        verdicts[verdicts == "SQL Injection"] = "UNKNOWN_ATTACK"
+        eligible = verdicts == "UNKNOWN_ATTACK"
+        verdicts[eligible & qualifies] = "SQL Injection"
+    return verdicts
+
+
+def classify_batch(rows, model, features, units, spec, attack=None):
     valid_ids, mapped, results = [], [], []
     for flow_id, raw in rows:
         try:
@@ -178,11 +211,24 @@ def classify_batch(rows, model, features, units, spec):
         X = pd.DataFrame(mapped, columns=features)
         # Some historical pipelines were fitted on arrays rather than DataFrames.
         model_input = X if hasattr(model, 'feature_names_in_') else X.to_numpy()
-        labels = model.predict(model_input)
         probabilities = model.predict_proba(model_input)
+        if isinstance(model, BinaryClassifier):
+            labels = model.labels_from_probabilities(probabilities)
+        else:
+            labels = model.predict(model_input)
+        attack_names = {}
+        if attack is not None:
+            forest, attack_features, attack_spec = attack
+            if attack_features != features or any(attack_spec[key] != spec[key] for key in
+                    ("feature_map", "time_groups", "revision_overrides")):
+                raise ValueError("Attack model feature schema differs from the binary model")
+            hits = np.flatnonzero(labels == "MALICIOUS")
+            if len(hits):
+                names = attack_verdicts(forest, X.iloc[hits], attack_spec)
+                attack_names = {valid_ids[i]: name for i, name in zip(hits, names)}
         class_index = {label: i for i, label in enumerate(model.classes_)}
         for flow_id, label, prob in zip(valid_ids, labels, probabilities):
-            results.append((flow_id, 'predicted', str(label), float(prob[class_index[label]]), None))
+            results.append((flow_id, 'predicted', str(attack_names.get(flow_id, label)), float(prob[class_index[label]]), None))
     return sorted(results)
 
 
@@ -214,7 +260,12 @@ def main():
     if not args.model.is_file() or not args.db.is_file():
         parser.error(f'Model and database must exist. Model={args.model}; database={args.db}')
     model, features, spec = load_model(args.model)
-    fingerprint = hashlib.sha256(args.model.with_name('metadata.json').read_bytes()).hexdigest()[:16]
+    attack = load_model(DEFAULT_ATTACK_MODEL, attack_only=True) if args.model.resolve() == DEFAULT_MODEL else None
+    digest = hashlib.sha256(args.model.with_name("metadata.json").read_bytes())
+    if attack is not None:
+        digest.update(DEFAULT_ATTACK_MODEL.with_name("metadata.json").read_bytes())
+        print("Attack classifier:", attack[2]["model_version"], flush=True)
+    fingerprint = digest.hexdigest()[:16]
     profile = 'metadata-v1/' + fingerprint + '/' + ','.join(f'{k}={v}' for k, v in units.items())
     print('AI MODEL INFERENCE — PROVISIONAL', flush=True)
     print('Model version:', spec['model_version'], flush=True)
@@ -235,7 +286,7 @@ def main():
                         LEFT JOIN flow_predictions p ON p.flow_id=f.id
                         WHERE p.flow_id IS NULL OR p.profile<>?
                         ORDER BY f.id LIMIT ?''', (profile, args.limit)).fetchall()
-                results = classify_batch(rows, model, features, units, spec)
+                results = classify_batch(rows, model, features, units, spec, attack)
                 for fid, status, label, score, err in results:
                     print(f'Flow #{fid}: {label} | model score={score:.4f}' if status == 'predicted' else f'Flow #{fid}: ERROR | {err}', flush=True)
                 if not args.dry_run and results:

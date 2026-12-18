@@ -10,3 +10,4 @@
 *.bat text eol=crlf
 *.ps1 text eol=crlf
 *.joblib binary
+*.npz binary

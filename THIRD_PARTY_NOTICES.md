@@ -1,31 +1,20 @@
 # Third-party software
 
-## Python CICFlowMeter
+## Monitor dependencies
 
-- Upstream developer: Hieu Le
-- Reference package version: 0.5.0
-- License: MIT
-- Source: https://github.com/hieulw/cicflowmeter
-- Package: https://pypi.org/project/cicflowmeter/0.5.0/
+The monitor requires a separately installed Java CICFlowMeter build and
+tcpdump. They are not distributed in this repository.
 
-This project includes a customized Python CICFlowMeter
-implementation in vendor/cicflowmeter/.
+- Java CICFlowMeter: https://github.com/ahlashkari/CICFlowMeter
+- tcpdump: https://www.tcpdump.org/
 
-The original package license is preserved in
-vendor/cicflowmeter/LICENSE.
+## Training datasets
 
-Local modifications support the project's flow export
-and model feature compatibility requirements.
+The current model pair uses CIC-IDS2017, CSE-CIC-IDS2018, and CICDDoS2019.
+Dataset descriptions are available from the Canadian Institute for Cybersecurity.
 
-Other Python dependencies retain their respective licenses.
-The upstream MIT license does not automatically apply
-to the entire AI Network IDS project or its trained model.
-
-## Training dataset: CIC-IDS2017
-
-The deployed Random Forest Test16 model was trained using
-the CIC-IDS2017 dataset provided by the Canadian Institute
-for Cybersecurity, University of New Brunswick.
+- CSE-CIC-IDS2018: https://www.unb.ca/cic/datasets/ids-2018.html
+- CICDDoS2019: https://www.unb.ca/cic/datasets/ddos-2019.html
 
 Dataset:
 https://www.unb.ca/cic/datasets/ids-2017.html

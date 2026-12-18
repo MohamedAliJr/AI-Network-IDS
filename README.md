@@ -1,125 +1,38 @@
 # AI Network IDS
 
-AI-based network intrusion detection system using
-network flow analysis and machine learning.
+The monitor publishes network flow CSVs over SFTP. The Windows IDS receives them,
+stores them in SQLite, and serves a local dashboard.
 
-## Overview
+## Start the IDS
 
-The system monitors authorized laboratory network traffic,
-extracts flow features, transfers CSV records through SFTP,
-stores them in SQLite and performs machine learning inference.
+1. Configure the monitor host, SSH key and remote flow directory in
+   [settings.yaml](config/settings.yaml). The SSH host key must already be trusted.
+2. Run [setup.ps1](setup.ps1) with Python 3.13 installed.
+3. Run [check.bat](check.bat) for preflight, then [start.bat](start.bat).
+4. Open the [IDS dashboard](http://127.0.0.1:8501).
 
-A Streamlit dashboard displays network flows, predictions
-and monitoring health.
+See [installation](docs/INSTALLATION.md) for monitor setup. Database and log
+files are created at runtime.
 
-## Current model
+## Live traffic
 
-| Property | Value |
-|---|---|
-| Algorithm | Random Forest |
-| Version | Test16-v1.0 |
-| Features | 68 |
-| Classes | 9 |
-| Normal class | BENIGN |
+The dashboard defaults to **Live traffic** for the last hour, based on the
+monitor's capture filenames and the lab's local clock. **All traffic** shows
+all stored production flows. Historical test CSVs are outside the receiver's
+production naming convention.
 
-The model is stored in models/model.joblib, with its feature
-contract and compatibility rules in models/metadata.json.
+LAB-MONITOR runs the Java exporter automatically. The packet capture service
+finalizes rolling PCAP files, and the exporter converts them with Java
+CICFlowMeter and publishes complete `live-java-YYYYMMDD-HHMMSS_Flow.csv` files
+for the Windows receiver. Saved captures from before the cutover are skipped.
 
-## Architecture
+For another monitor, see the [Java exporter setup](docs/INSTALLATION.md#java-live-flow-export).
 
-    Debian monitoring VM
-            |
-    Customized CICFlowMeter
-            |
-        SSH / SFTP
-            |
-      Windows receiver
-            |
-          SQLite
-            |
-      ML inference engine
-            |
-      Streamlit dashboard
+## Models
 
-## Quick start
+- `models/autoencoder/model.npz` flags compatible flows as benign or malicious.
+- `models/random_forest/model.joblib` names flagged attacks. It can return
+  `UNKNOWN_ATTACK` or the shared `SYN flood / UDP-Lag` label.
 
-On Windows with Python 3.13:
-
-    .\setup.ps1
-
-Configure config/settings.yaml for your laboratory.
-
-Start LAB-MONITOR and run:
-
-    .\check.bat
-    .\start.bat
-
-Alternatively, use the project virtual environment:
-
-    .\.venv\Scripts\python.exe main.py --check-only
-    .\.venv\Scripts\python.exe main.py
-
-Dashboard: http://127.0.0.1:8501
-
-Press Ctrl+C to stop the Windows application.
-
-## Repository structure
-
-| Directory | Purpose |
-|---|---|
-| app/ | Application components |
-| config/ | Central configuration |
-| models/ | Trained model and metadata |
-| vendor/ | Customized CICFlowMeter |
-| deployment/ | Debian installation tools |
-| maintenance/ | Optional maintenance utilities |
-| docs/ | Project documentation |
-
-## Main capabilities
-
-- Automated flow reception through authenticated SSH/SFTP
-- Persistent SQLite storage and file-offset checkpoints
-- Metadata-driven model inference
-- Interactive monitoring dashboard
-- Single-command application startup
-- Automated preflight verification
-- Rotating logs and bounded worker recovery
-- Windows and Debian installation tools
-
-## Documentation
-
-- [Installation guide](docs/INSTALLATION.md)
-- [System architecture](docs/ARCHITECTURE.md)
-- [Third-party notices](THIRD_PARTY_NOTICES.md)
-
-## Security and limitations
-
-Only monitor networks for which you have authorization.
-
-Private keys, captured traffic, databases, logs and
-virtual environments must remain outside version control.
-
-Load only trusted model artifacts. Joblib deserialization
-is not safe for untrusted files.
-
-Live predictions are provisional. Model compatibility checks
-and operational tests do not establish detection accuracy.
-
-Changing the remote directory of existing CSV files requires
-checkpoint migration to prevent historical reimports.
-
-This project is an academic prototype, not a production
-security appliance.
-
-## Licensing
-
-Third-party licensing is documented separately.
-Distribution terms for the project's original code and
-trained model must be agreed by their respective owners.
-
-## Training dataset and attribution
-
-The deployed model was trained using CIC-IDS2017.
-
-See [Third-party notices](THIRD_PARTY_NOTICES.md)
-for the dataset citation and software licensing information.
+The model pair requires Java CICFlowMeter features. Only load trusted
+artifacts. See the [third-party notices](THIRD_PARTY_NOTICES.md) for attribution.

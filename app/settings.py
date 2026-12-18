@@ -31,7 +31,6 @@ def load_settings():
         ("inference", "polling_interval"),
         ("dashboard", "refresh_seconds"),
         ("dashboard", "health_stale_seconds"),
-        ("maintenance", "retention_days"),
         ("logging", "max_bytes"),
         ("logging", "backup_count"),
         ("supervisor", "max_restarts"),

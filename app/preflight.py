@@ -93,7 +93,7 @@ def check_configuration():
 
 
 def check_model():
-    from app.inference import load_model, DEFAULT_MODEL
+    from app.inference import DEFAULT_ATTACK_MODEL, DEFAULT_MODEL, load_model
 
     if not DEFAULT_MODEL.is_file():
         raise FileNotFoundError(DEFAULT_MODEL)
@@ -109,12 +109,19 @@ def check_model():
         DEFAULT_MODEL
     )
 
-    return (
+    description = (
         f"{spec['model_name']} "
         f"{spec['model_version']}; "
         f"{len(features)} features; "
         f"{len(model.classes_)} classes"
     )
+    _, attack_features, attack_spec = load_model(DEFAULT_ATTACK_MODEL, attack_only=True)
+    if attack_features != features or any(
+        attack_spec[key] != spec[key] for key in ("feature_map", "time_groups", "revision_overrides")
+    ):
+        raise ValueError("Attack and binary model feature schemas differ")
+    description += f"; Attack classifier: {attack_spec['model_version']}"
+    return description
 
 
 def check_database():
@@ -203,7 +210,7 @@ def check_database():
 
 
 def check_monitor():
-    from app.receiver import connect_ssh, SSH_KEY
+    from app.receiver import connect_ssh, list_remote_files, SSH_KEY
 
     monitor = SETTINGS["monitor"]
 
@@ -256,16 +263,11 @@ def check_monitor():
                     f"Invalid remote directory: {remote}"
                 )
 
-            entries = sftp.listdir(remote)
-
-            csv_count = sum(
-                name.endswith(".csv")
-                for name in entries
-            )
+            csv_count = len(list_remote_files(sftp))
 
     return (
         f"Remote flow directory accessible; "
-        f"{csv_count} CSV files"
+        f"{csv_count} production CSV files"
     )
 
 
