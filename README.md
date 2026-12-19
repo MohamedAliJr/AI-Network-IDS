@@ -23,9 +23,7 @@ PowerShell and keep internet access available during setup.
    cd AI-Network-IDS
    ```
 
-2. Download `debian-13-genericcloud-amd64.tar.xz` and `SHA512SUMS`. Compare
-   the output of `Get-FileHash debian-13-genericcloud-amd64.tar.xz -Algorithm SHA512`
-   with the matching entry in `SHA512SUMS`, then run
+2. Download `debian-13-genericcloud-amd64.tar.xz`, then run
    `tar.exe -xf debian-13-genericcloud-amd64.tar.xz` to extract `disk.raw`.
    [Debian downloads](https://cloud.debian.org/images/cloud/trixie/latest/)
 3. Download the [Java runtime bundle](https://github.com/MohamedAliJr/AI-Network-IDS/releases/download/cicflowmeter-runtime-4.0-98a5ebad/cicflowmeter-lab-runtime.tar.gz)
