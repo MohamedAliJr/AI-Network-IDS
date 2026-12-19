@@ -173,10 +173,14 @@ def initialize_predictions(db):
             status TEXT NOT NULL CHECK (status IN ('predicted', 'error')),
             predicted_label TEXT,
             model_score REAL,
+            random_forest_score REAL,
             error_message TEXT,
             predicted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (flow_id) REFERENCES flows(id) ON DELETE CASCADE
         )''')
+        columns = {row[1] for row in db.execute("PRAGMA table_info(flow_predictions)")}
+        if "random_forest_score" not in columns:
+            db.execute("ALTER TABLE flow_predictions ADD COLUMN random_forest_score REAL")
 
 
 def attack_verdicts(forest, features, spec):
@@ -196,7 +200,12 @@ def attack_verdicts(forest, features, spec):
         verdicts[verdicts == "SQL Injection"] = "UNKNOWN_ATTACK"
         eligible = verdicts == "UNKNOWN_ATTACK"
         verdicts[eligible & qualifies] = "SQL Injection"
-    return verdicts
+    scores = ordered[:, -1].copy()
+    # An unnamed alert reports the strongest known-class score.
+    if sql_rule:
+        selected_sql = verdicts == "SQL Injection"
+        scores[selected_sql] = sql_vote[selected_sql]
+    return verdicts, scores
 
 
 def classify_batch(rows, model, features, units, spec, attack=None):
@@ -206,7 +215,7 @@ def classify_batch(rows, model, features, units, spec, attack=None):
             mapped.append(map_flow(raw, features, units, spec))
             valid_ids.append(flow_id)
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
-            results.append((flow_id, 'error', None, None, str(exc)))
+            results.append((flow_id, 'error', None, None, str(exc), None))
     if mapped:
         X = pd.DataFrame(mapped, columns=features)
         # Some historical pipelines were fitted on arrays rather than DataFrames.
@@ -216,7 +225,7 @@ def classify_batch(rows, model, features, units, spec, attack=None):
             labels = model.labels_from_probabilities(probabilities)
         else:
             labels = model.predict(model_input)
-        attack_names = {}
+        attack_predictions = {}
         if attack is not None:
             forest, attack_features, attack_spec = attack
             if attack_features != features or any(attack_spec[key] != spec[key] for key in
@@ -224,24 +233,30 @@ def classify_batch(rows, model, features, units, spec, attack=None):
                 raise ValueError("Attack model feature schema differs from the binary model")
             hits = np.flatnonzero(labels == "MALICIOUS")
             if len(hits):
-                names = attack_verdicts(forest, X.iloc[hits], attack_spec)
-                attack_names = {valid_ids[i]: name for i, name in zip(hits, names)}
+                names, scores = attack_verdicts(forest, X.iloc[hits], attack_spec)
+                attack_predictions = {
+                    valid_ids[i]: (str(name), float(score))
+                    for i, name, score in zip(hits, names, scores)
+                }
         class_index = {label: i for i, label in enumerate(model.classes_)}
         for flow_id, label, prob in zip(valid_ids, labels, probabilities):
-            results.append((flow_id, 'predicted', str(attack_names.get(flow_id, label)), float(prob[class_index[label]]), None))
+            verdict, forest_score = attack_predictions.get(flow_id, (str(label), None))
+            results.append((flow_id, 'predicted', verdict, float(prob[class_index[label]]), None, forest_score))
     return sorted(results)
 
 
 def write_batch(db, results, profile):
     with db:
         db.executemany('''INSERT INTO flow_predictions
-            (flow_id, profile, status, predicted_label, model_score, error_message)
-            SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM flows WHERE id = ?)
+            (flow_id, profile, status, predicted_label, model_score, error_message, random_forest_score)
+            SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM flows WHERE id = ?)
             ON CONFLICT(flow_id) DO UPDATE SET
                 profile=excluded.profile, status=excluded.status,
                 predicted_label=excluded.predicted_label, model_score=excluded.model_score,
-                error_message=excluded.error_message, predicted_at=CURRENT_TIMESTAMP''',
-            [(fid, profile, status, label, score, err, fid) for fid, status, label, score, err in results])
+                error_message=excluded.error_message, random_forest_score=excluded.random_forest_score,
+                predicted_at=CURRENT_TIMESTAMP''',
+            [(fid, profile, status, label, score, err, forest_score, fid)
+             for fid, status, label, score, err, forest_score in results])
 
 
 def main():
@@ -266,7 +281,7 @@ def main():
         digest.update(DEFAULT_ATTACK_MODEL.with_name("metadata.json").read_bytes())
         print("Attack classifier:", attack[2]["model_version"], flush=True)
     fingerprint = digest.hexdigest()[:16]
-    profile = 'metadata-v1/' + fingerprint + '/' + ','.join(f'{k}={v}' for k, v in units.items())
+    profile = 'metadata-v2/' + fingerprint + '/' + ','.join(f'{k}={v}' for k, v in units.items())
     print('AI MODEL INFERENCE — PROVISIONAL', flush=True)
     print('Model version:', spec['model_version'], flush=True)
     print('Model:', args.model, '\nDatabase:', args.db, '\nFeatures:', len(features), '\nClasses:', list(model.classes_), '\nInput time units:', units, flush=True)
@@ -287,7 +302,7 @@ def main():
                         WHERE p.flow_id IS NULL OR p.profile<>?
                         ORDER BY f.id LIMIT ?''', (profile, args.limit)).fetchall()
                 results = classify_batch(rows, model, features, units, spec, attack)
-                for fid, status, label, score, err in results:
+                for fid, status, label, score, err, _ in results:
                     print(f'Flow #{fid}: {label} | model score={score:.4f}' if status == 'predicted' else f'Flow #{fid}: ERROR | {err}', flush=True)
                 if not args.dry_run and results:
                     write_batch(db, results, profile)

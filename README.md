@@ -16,9 +16,9 @@ files are created at runtime.
 
 ## Live traffic
 
-The dashboard defaults to **Live traffic** for the last hour, based on the
-monitor's capture filenames and the lab's local clock. **All traffic** shows
-all stored production flows. Historical test CSVs are outside the receiver's
+The dashboard defaults to **All traffic**, which shows all stored production
+flows. **Live traffic** defaults to the last hour and uses the monitor's capture
+filenames and the lab's local clock. Historical test CSVs are outside the receiver's
 production naming convention.
 
 LAB-MONITOR runs the Java exporter automatically. The packet capture service

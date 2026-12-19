@@ -13,6 +13,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from app.capture_files import capture_time
+from app.connection_groups import group_connections, parse_flow_times
 from app.settings import SETTINGS, project_path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -23,6 +24,19 @@ st.set_page_config(
     page_icon="🛡️",
     layout="wide",
 )
+
+st.html("""
+<style>
+    [data-testid="stSelectbox"] input {
+        caret-color: transparent;
+        cursor: pointer;
+    }
+
+    [data-testid="stTab"] .react-aria-SelectionIndicator {
+        width: calc(100% + 4px);
+    }
+</style>
+""")
 
 st.title("🛡️ AI Network Monitor")
 st.caption(
@@ -61,7 +75,7 @@ def show_traffic_filters():
     source_column, detail_column = st.columns(2)
     with source_column:
         source = st.selectbox(
-            "Traffic source", ["Live traffic", "All traffic"], key="traffic_source"
+            "Traffic source", ["Live traffic", "All traffic"], index=1, key="traffic_source"
         )
     with detail_column:
         if source == "Live traffic":
@@ -134,9 +148,11 @@ def show_ai_detection():
             categories = pd.read_sql_query("""SELECT p.predicted_label AS category, COUNT(*) AS flow_count
                 FROM flows f JOIN flow_predictions p ON p.flow_id=f.id
                 WHERE p.status='predicted' GROUP BY p.predicted_label ORDER BY flow_count DESC""", db)
-            recent = pd.read_sql_query("""SELECT f.id, f.timestamp, f.src_ip, f.dst_ip, f.dst_port,
-                p.status, p.predicted_label, p.model_score, p.error_message, p.predicted_at, p.profile,
-                COALESCE(json_extract(f.features_json, '$.extractor_revision'), 'original/unmarked') AS extractor_revision
+            columns = {row[1] for row in db.execute("PRAGMA table_info(flow_predictions)")}
+            forest_score = "p.random_forest_score" if "random_forest_score" in columns else "NULL"
+            recent = pd.read_sql_query(f"""SELECT f.id, f.timestamp, f.src_ip, f.src_port, f.dst_ip, f.dst_port, f.protocol,
+                p.status, p.predicted_label, p.model_score AS autoencoder_score,
+                {forest_score} AS random_forest_score, p.error_message, p.predicted_at
                 FROM flows f JOIN flow_predictions p ON p.flow_id=f.id
                 ORDER BY p.predicted_at DESC, f.id DESC LIMIT 100""", db)
     except sqlite3.Error as error:
@@ -150,14 +166,44 @@ def show_ai_detection():
     compact_bar_chart(categories, "category", "Predicted category")
     st.subheader("Latest prediction results")
     show = st.selectbox("Prediction filter", ["All", "Predicted attacks", "BENIGN", "Errors"], key="prediction_filter")
+    matching = recent
     if show == "Predicted attacks":
-        recent = recent[(recent.status == "predicted") & (recent.predicted_label != "BENIGN")]
+        matching = recent[(recent.status == "predicted") & (recent.predicted_label != "BENIGN")]
     elif show == "BENIGN":
-        recent = recent[(recent.status == "predicted") & (recent.predicted_label == "BENIGN")]
+        matching = recent[(recent.status == "predicted") & (recent.predicted_label == "BENIGN")]
     elif show == "Errors":
-        recent = recent[recent.status == "error"]
-    st.caption("Filter applies to the latest 100 processed records. Profile records the model and unit assumptions; predictions from different profiles may coexist during reprocessing.")
-    st.dataframe(recent, hide_index=True, width="stretch")
+        matching = recent[recent.status == "error"]
+
+    groups = group_connections(recent)
+    connection_ids = {
+        flow_id: group_id for group_id, flow_ids in groups.items() for flow_id in flow_ids
+    }
+    table = matching.copy()
+    table.insert(1, "Connection", table.id.map(connection_ids))
+    # Keep the most recent groups first and preserve row order within each group.
+    group_order = {group: rank for rank, group in enumerate(table.Connection.unique())}
+    table = table.sort_values(
+        "Connection",
+        key=lambda values: values.map(group_order),
+        kind="stable",
+    )
+    st.caption(
+        "Related TCP records share a Connection ID when their endpoints match in either direction "
+        "and their recorded starts are at most 60 seconds apart. The filter applies to individual "
+        "rows within the latest 100 processed flows."
+    )
+    if not table.status.eq("error").any():
+        table = table.drop(columns="error_message")
+    st.dataframe(
+        table, hide_index=True, width="stretch",
+        column_config={
+            "autoencoder_score": st.column_config.NumberColumn("Autoencoder score", format="%.4f"),
+            "random_forest_score": st.column_config.NumberColumn(
+                "Random Forest score", format="%.4f",
+                help="Score for the named attack, or the strongest known attack candidate for UNKNOWN_ATTACK. Blank if the forest did not run or the row has not been reprocessed.",
+            ),
+        },
+    )
 
 
 @st.fragment(run_every=SETTINGS["dashboard"]["refresh_seconds"])
@@ -222,7 +268,7 @@ def show_live_flows():
 
             activity_stats = pd.read_sql_query("""
                 SELECT
-                    substr(timestamp, 1, 16) AS minute,
+                    timestamp,
                     COUNT(*) AS flow_count
                 FROM (
                     SELECT timestamp
@@ -231,8 +277,7 @@ def show_live_flows():
                     ORDER BY id DESC
                     LIMIT 1000
                 )
-                GROUP BY substr(timestamp, 1, 16)
-                ORDER BY minute
+                GROUP BY timestamp
             """, db)
 
             source_stats = pd.read_sql_query("""
@@ -452,14 +497,8 @@ def show_live_flows():
             "Last 24 hours": 24,
         }[time_range]
 
-        activity_stats["minute"] = pd.to_datetime(
-            activity_stats["minute"],
-            errors="coerce",
-        )
-
-        activity_stats = activity_stats.dropna(
-            subset=["minute"]
-        )
+        activity_stats["minute"] = parse_flow_times(activity_stats["timestamp"]).dt.floor("min")
+        activity_stats = activity_stats.groupby("minute", as_index=False)["flow_count"].sum()
 
         if not activity_stats.empty:
             # Anchor the range to the latest recorded flow.
