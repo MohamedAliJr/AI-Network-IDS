@@ -23,6 +23,7 @@ inference:
     active_idle: seconds
 dashboard:
   port: 8501
+  align_bar_charts_top: true
   refresh_seconds: 3
   health_stale_seconds: 15
 logging:

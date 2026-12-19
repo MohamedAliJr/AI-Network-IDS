@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/ahlashkari/CICFlowMeter.git",
+  "revision": "98a5ebad0df579cc8b43eedd3421b3ae87699901",
+  "jdk": "Eclipse Temurin 8u514-b01 Linux x86-64",
+  "jar_sha256": "131b0c72a365176bf4038ed1a3106e5b982382cf83b2e27492f87d3dbb398bc8",
+  "jnetpcap_sha256": "93d8c8c53a63e448f82e778791a0a725d1345a4c80c9d7334f7c9f8067688a49",
+  "bundle_sha256": "7e5e8ed8ac515e66a22bfa8ce0e2860f17e76caa1bb86192919c08e57f838216"
+}

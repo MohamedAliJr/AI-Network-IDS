@@ -49,7 +49,8 @@ def connect_filtered_flows():
     """Scope dashboard flow queries without altering the database or health checks."""
     db = sqlite3.connect(DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=10)
     try:
-        now = datetime.now()
+        now = (datetime.now(timezone.utc).replace(tzinfo=None)
+               if SETTINGS["monitor"].get("capture_clock_utc") else datetime.now())
         cutoff = now - timedelta(minutes=st.session_state.get("flow_time_range", 60))
         source = st.session_state["traffic_source"]
         def visible(path):
@@ -89,9 +90,14 @@ def compact_bar_chart(data, category, category_title, *, viewport_height=390, mi
         viewport.info("No data available.")
         return
 
-    plot_height = max(min_plot_height, len(data) * 25)
+    bar_area_height = len(data) * 25
+    plot_height = max(min_plot_height, bar_area_height)
+    category_scale = (
+        alt.Scale(range=[0, alt.ExprRef(expr=f"min(height, {bar_area_height})")])
+        if SETTINGS["dashboard"].get("align_bar_charts_top") else alt.Undefined
+    )
     chart = alt.Chart(data).mark_bar(size=19).encode(
-        y=alt.Y(f"{category}:N", title=category_title, sort="-x",
+        y=alt.Y(f"{category}:N", title=category_title, sort="-x", scale=category_scale,
                 axis=alt.Axis(labelOverlap=False, labelLimit=300)),
         x=alt.X("flow_count:Q", title="Number of flows", axis=alt.Axis(tickMinStep=1)),
         tooltip=[

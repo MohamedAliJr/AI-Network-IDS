@@ -29,7 +29,8 @@ config/settings.local.yaml
 .streamlit/secrets.toml
 
 # IDE and OS
-.vscode/
+/.vscode/*
+!/.vscode/tasks.json
 .idea/
 .DS_Store
 Thumbs.db

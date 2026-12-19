@@ -1,11 +1,13 @@
 
 """Central application configuration."""
 
+import os
 from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-CONFIG_PATH = ROOT / "config" / "settings.yaml"
+configured_path = os.environ.get("IDS_CONFIG_PATH")
+CONFIG_PATH = Path(configured_path).resolve() if configured_path else ROOT / "config" / "settings.yaml"
 
 
 def project_path(value):

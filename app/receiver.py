@@ -84,7 +84,11 @@ def initialize_database(db):
 
 def connect_ssh():
     client = paramiko.SSHClient()
-    client.load_system_host_keys()
+    known_hosts = SETTINGS["monitor"].get("known_hosts")
+    if known_hosts:
+        client.load_host_keys(str(project_path(known_hosts)))
+    else:
+        client.load_system_host_keys()
     client.set_missing_host_key_policy(paramiko.RejectPolicy())
 
     client.connect(

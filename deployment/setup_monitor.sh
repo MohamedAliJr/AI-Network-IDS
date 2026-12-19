@@ -27,7 +27,12 @@ test -x /usr/bin/tcpdump
 test -x /usr/bin/python3
 test -x "$java_home/bin/java"
 test -f "$cic_project/build/install/CICFlowMeter/lib/CICFlowMeter-4.0.jar"
-test -f "$cic_project/jnetpcap/linux/jnetpcap-1.4.r1425/libjnetpcap.so"
+native_library="$cic_project/jnetpcap/linux/jnetpcap-1.4.r1425/libjnetpcap.so"
+test -f "$native_library"
+if ! native_dependencies="$(ldd "$native_library")" || [[ "$native_dependencies" == *"not found"* ]]; then
+    echo "Unresolved jNetPcap libraries. Install libpcap-dev and check ldd $native_library." >&2
+    exit 1
+fi
 "$java_home/bin/java" -version
 /usr/bin/python3 "$root/deployment/export_java_flows.py" --help >/dev/null
 
