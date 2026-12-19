@@ -83,52 +83,31 @@ def show_traffic_filters():
             st.selectbox("Time range", [5, 60, 360, 1440], index=1, format_func=labels.__getitem__, key="flow_time_range")
 
 
-def compact_bar_chart(data, category, x_title):
+def compact_bar_chart(data, category, category_title, *, viewport_height=390, min_plot_height=315):
+    viewport = st.container(height=viewport_height, border=False)
     if data.empty:
-        st.info("No data available.")
+        viewport.info("No data available.")
         return
 
-    chart = (
-        alt.Chart(data)
-        .mark_bar()
-        .encode(
-            x=alt.X(
-                f"{category}:N",
-                title=x_title,
-                axis=alt.Axis(labelAngle=-30),
-                scale=alt.Scale(
-                    paddingInner=0.8,
-                    paddingOuter=0.8,
-                    align=0,
-                ),
-            ),
-            y=alt.Y(
-                "flow_count:Q",
-                title="Number of Flows",
-                scale=alt.Scale(
-                    zero=True,
-                    domainMin=0,
-                ),
-                axis=alt.Axis(tickMinStep=1),
-            ),
-            tooltip=[
-                alt.Tooltip(
-                    f"{category}:N",
-                    title=x_title,
-                ),
-                alt.Tooltip(
-                    "flow_count:Q",
-                    title="Flows",
-                ),
-            ],
-        )
-    )
+    plot_height = max(min_plot_height, len(data) * 25)
+    chart = alt.Chart(data).mark_bar(size=19).encode(
+        y=alt.Y(f"{category}:N", title=category_title, sort="-x",
+                axis=alt.Axis(labelOverlap=False, labelLimit=300)),
+        x=alt.X("flow_count:Q", title="Number of flows", axis=alt.Axis(tickMinStep=1)),
+        tooltip=[
+            alt.Tooltip(f"{category}:N", title=category_title),
+            alt.Tooltip("flow_count:Q", title="Flows"),
+        ],
+    ).properties(height=plot_height)
+    viewport.altair_chart(chart, width="stretch", height="content")
 
-    st.altair_chart(
-        chart,
-        width="stretch",
-        height="content",
-    )
+
+def format_table_times(table, *columns):
+    for column in columns:
+        parsed = parse_flow_times(table[column])
+        table[column] = parsed.dt.strftime("%Y-%m-%d %H:%M:%S").where(
+            parsed.notna(), table[column]
+        )
 
 
 def show_ai_detection():
@@ -147,38 +126,74 @@ def show_ai_detection():
                 FROM flows f LEFT JOIN flow_predictions p ON p.flow_id=f.id""").fetchone()
             categories = pd.read_sql_query("""SELECT p.predicted_label AS category, COUNT(*) AS flow_count
                 FROM flows f JOIN flow_predictions p ON p.flow_id=f.id
-                WHERE p.status='predicted' GROUP BY p.predicted_label ORDER BY flow_count DESC""", db)
+                WHERE p.status='predicted' GROUP BY p.predicted_label""", db)
             columns = {row[1] for row in db.execute("PRAGMA table_info(flow_predictions)")}
             forest_score = "p.random_forest_score" if "random_forest_score" in columns else "NULL"
-            recent = pd.read_sql_query(f"""SELECT f.id, f.timestamp, f.src_ip, f.src_port, f.dst_ip, f.dst_port, f.protocol,
-                p.status, p.predicted_label, p.model_score AS autoencoder_score,
-                {forest_score} AS random_forest_score, p.error_message, p.predicted_at
+            recent = pd.read_sql_query(f"""SELECT f.id, f.src_ip, f.src_port, f.dst_ip, f.dst_port, f.protocol,
+                p.predicted_label, p.model_score AS autoencoder_score,
+                {forest_score} AS random_forest_score, p.error_message, f.received_at, f.timestamp, p.predicted_at, p.status
                 FROM flows f JOIN flow_predictions p ON p.flow_id=f.id
-                ORDER BY p.predicted_at DESC, f.id DESC LIMIT 100""", db)
+                ORDER BY p.predicted_at DESC, f.id DESC""", db)
     except sqlite3.Error as error:
         st.error(f"Prediction database error: {error}")
         return
     total, benign, attack, errors, pending = counts
     cols = st.columns(5)
     for col, name, value in zip(cols, ["Total flows", "Predicted BENIGN", "Predicted attack", "Input errors", "Pending"], counts):
-        col.metric(name, value)
+        col.metric(name, value, help="Imported flows awaiting inference." if name == "Pending" else None)
+    display_names = {"SYN flood / UDP-Lag": "SYN flood"}
+    recent["predicted_label"] = recent["predicted_label"].replace(display_names)
+    categories["category"] = categories["category"].replace(display_names)
+    categories = categories.groupby("category", as_index=False)["flow_count"].sum()
     st.subheader("Predicted categories")
-    compact_bar_chart(categories, "category", "Predicted category")
-    st.subheader("Latest prediction results")
-    show = st.selectbox("Prediction filter", ["All", "Predicted attacks", "BENIGN", "Errors"], key="prediction_filter")
-    matching = recent
+    compact_bar_chart(
+        categories, "category", "Predicted category", viewport_height=550, min_plot_height=475
+    )
+
+    st.subheader("Prediction results")
+    source_column, destination_column, protocol_column, port_column, prediction_column = st.columns(5)
+    with source_column:
+        src_filter = st.text_input("Source IP", placeholder="e.g. 10.10.50.10").strip()
+    with destination_column:
+        dst_filter = st.text_input("Destination IP", placeholder="e.g. 10.10.50.20").strip()
+    with protocol_column:
+        protocols = {"TCP": 6, "UDP": 17, "ICMP": 1}
+        protocol_filter = st.selectbox("Protocol", ["All", *protocols])
+    with port_column:
+        port_filter = st.text_input("Destination Port", placeholder="All ports").strip()
+    with prediction_column:
+        show = st.selectbox(
+            "Prediction filter", ["All", "Predicted attacks", "BENIGN", "Errors"], key="prediction_filter"
+        )
+
+    mask = pd.Series(True, index=recent.index)
+    if src_filter:
+        mask &= recent.src_ip.astype("string").str.contains(src_filter, regex=False, na=False)
+    if dst_filter:
+        mask &= recent.dst_ip.astype("string").str.contains(dst_filter, regex=False, na=False)
+    if protocol_filter != "All":
+        mask &= recent.protocol.eq(protocols[protocol_filter])
+    if port_filter:
+        try:
+            port = int(port_filter)
+            if not 0 <= port <= 65535:
+                raise ValueError
+        except ValueError:
+            st.warning("Destination port must be between 0 and 65535.")
+            return
+        mask &= recent.dst_port.eq(port)
     if show == "Predicted attacks":
-        matching = recent[(recent.status == "predicted") & (recent.predicted_label != "BENIGN")]
+        mask &= recent.status.eq("predicted") & recent.predicted_label.ne("BENIGN")
     elif show == "BENIGN":
-        matching = recent[(recent.status == "predicted") & (recent.predicted_label == "BENIGN")]
+        mask &= recent.status.eq("predicted") & recent.predicted_label.eq("BENIGN")
     elif show == "Errors":
-        matching = recent[recent.status == "error"]
+        mask &= recent.status.eq("error")
 
     groups = group_connections(recent)
     connection_ids = {
         flow_id: group_id for group_id, flow_ids in groups.items() for flow_id in flow_ids
     }
-    table = matching.copy()
+    table = recent.loc[mask].copy()
     table.insert(1, "Connection", table.id.map(connection_ids))
     # Keep the most recent groups first and preserve row order within each group.
     group_order = {group: rank for rank, group in enumerate(table.Connection.unique())}
@@ -187,23 +202,93 @@ def show_ai_detection():
         key=lambda values: values.map(group_order),
         kind="stable",
     )
-    st.caption(
-        "Related TCP records share a Connection ID when their endpoints match in either direction "
-        "and their recorded starts are at most 60 seconds apart. The filter applies to individual "
-        "rows within the latest 100 processed flows."
+    named_attack = table.status.eq("predicted") & table.predicted_label.notna() & ~table.predicted_label.isin(
+        ["BENIGN", "MALICIOUS", "UNKNOWN_ATTACK"]
     )
+
     if not table.status.eq("error").any():
         table = table.drop(columns="error_message")
+    format_table_times(table, "received_at", "timestamp", "predicted_at")
+    forest_column = st.column_config.NumberColumn(
+        "Random Forest score", format="%.4f",
+        help="Score for the named attack, or the strongest known attack candidate for UNKNOWN_ATTACK. Blank if the forest did not run or the row has not been reprocessed.",
+    )
+    # Keep the column in its original position when the eye menu reveals it.
+    forest_column["hidden"] = not table.loc[named_attack, "random_forest_score"].notna().any()
+    row_height = 35
+    visible_rows = 11
     st.dataframe(
         table, hide_index=True, width="stretch",
+        height=(visible_rows + 1) * row_height + 2, row_height=row_height,
         column_config={
             "autoencoder_score": st.column_config.NumberColumn("Autoencoder score", format="%.4f"),
-            "random_forest_score": st.column_config.NumberColumn(
-                "Random Forest score", format="%.4f",
-                help="Score for the named attack, or the strongest known attack candidate for UNKNOWN_ATTACK. Blank if the forest did not run or the row has not been reprocessed.",
+            "random_forest_score": forest_column,
+            "received_at": {"hidden": True, "help": "Import time in UTC."},
+            "predicted_label": st.column_config.TextColumn(
+                help="Includes SYN flood as the display name for the model’s shared SYN flood / UDP-Lag verdict."
             ),
+            "timestamp": {"hidden": True, "help": "Capture time in the monitor's local timezone."},
+            "predicted_at": {"hidden": True, "help": "Prediction time in UTC."},
+            "status": {"hidden": True},
+            "Connection": {"hidden": True},
         },
     )
+
+    if not table.empty:
+        st.download_button(
+            "Download prediction results (CSV)",
+            data=table.to_csv(index=False).encode("utf-8"),
+            file_name="prediction_results.csv",
+            mime="text/csv",
+        )
+
+    st.divider()
+
+    with st.expander("🔍 Inspect Flow Details", expanded=False):
+
+        if table.empty:
+            st.info("No flows available for inspection.")
+
+        else:
+            flow_ids = table["id"].tolist()
+
+            selected_id = st.selectbox(
+                "Select a flow to inspect",
+                options=flow_ids,
+                index=None,
+                placeholder="Choose a flow ID",
+                format_func=lambda flow_id: f"Flow #{flow_id}",
+            )
+
+            if selected_id is not None:
+                with closing(connect_filtered_flows()) as db:
+                    result = db.execute(
+                        """
+                        SELECT features_json
+                        FROM flows
+                        WHERE id = ?
+                        """,
+                        (int(selected_id),),
+                    ).fetchone()
+
+                if result is None:
+                    st.warning("Selected flow no longer exists.")
+
+                else:
+                    features = json.loads(result[0])
+
+                    info1, info2 = st.columns(2)
+
+                    with info1:
+                        st.metric("Flow ID", selected_id)
+
+                    with info2:
+                        st.metric(
+                            "Extracted Features",
+                            len(features),
+                        )
+
+                    st.json(features, expanded=False)
 
 
 @st.fragment(run_every=SETTINGS["dashboard"]["refresh_seconds"])
@@ -270,36 +355,9 @@ def show_live_flows():
                 SELECT
                     timestamp,
                     COUNT(*) AS flow_count
-                FROM (
-                    SELECT timestamp
-                    FROM flows
-                    WHERE timestamp IS NOT NULL
-                    ORDER BY id DESC
-                    LIMIT 1000
-                )
+                FROM flows
+                WHERE timestamp IS NOT NULL
                 GROUP BY timestamp
-            """, db)
-
-            source_stats = pd.read_sql_query("""
-                SELECT
-                    src_ip,
-                    COUNT(*) AS flow_count
-                FROM flows
-                WHERE src_ip IS NOT NULL
-                GROUP BY src_ip
-                ORDER BY flow_count DESC
-                LIMIT 10
-            """, db)
-
-            destination_stats = pd.read_sql_query("""
-                SELECT
-                    dst_ip,
-                    COUNT(*) AS flow_count
-                FROM flows
-                WHERE dst_ip IS NOT NULL
-                GROUP BY dst_ip
-                ORDER BY flow_count DESC
-                LIMIT 10
             """, db)
 
     except sqlite3.Error as error:
@@ -310,11 +368,10 @@ def show_live_flows():
     if total == 0:
         st.info("No flows match the selected traffic source and time range.")
 
-    overview_tab, traffic_tab, explorer_tab, detection_tab = st.tabs(
+    overview_tab, traffic_tab, detection_tab = st.tabs(
         [
             "📊 Overview",
             "📈 Traffic Analysis",
-            "🔍 Flow Explorer",
             "🛡️ AI Detection",
         ]
     )
@@ -486,18 +543,20 @@ def show_live_flows():
         with time_col:
             time_range = st.selectbox(
                 "Time range",
-                ["Last hour", "Last 6 hours", "Last 24 hours"],
+                ["Last hour", "Last 24 hours", "Last 7 days"],
                 index=1,
                 filter_mode=None,
             )
 
         hours = {
             "Last hour": 1,
-            "Last 6 hours": 6,
             "Last 24 hours": 24,
+            "Last 7 days": 168,
         }[time_range]
 
-        activity_stats["minute"] = parse_flow_times(activity_stats["timestamp"]).dt.floor("min")
+        frequency = "h" if hours == 168 else "min"
+        bucket_label = "Hour" if frequency == "h" else "Minute"
+        activity_stats["minute"] = parse_flow_times(activity_stats["timestamp"]).dt.floor(frequency)
         activity_stats = activity_stats.groupby("minute", as_index=False)["flow_count"].sum()
 
         if not activity_stats.empty:
@@ -513,7 +572,7 @@ def show_live_flows():
             full_minutes = pd.date_range(
                 start=start_time,
                 end=end_time,
-                freq="min",
+                freq=frequency,
             )
 
             activity_stats = (
@@ -533,13 +592,13 @@ def show_live_flows():
                         "minute:T",
                         title="Time",
                         axis=alt.Axis(
-                            format="%H:%M",
+                            format="%Y-%m-%d %H:%M:%S",
                             tickCount=8,
                         ),
                     ),
                     y=alt.Y(
                         "flow_count:Q",
-                        title="Flows per Minute",
+                        title=f"Flows per {bucket_label}",
                         scale=alt.Scale(
                             zero=True,
                             domainMin=0,
@@ -549,8 +608,8 @@ def show_live_flows():
                     tooltip=[
                         alt.Tooltip(
                             "minute:T",
-                            title="Minute",
-                            format="%Y-%m-%d %H:%M",
+                            title=bucket_label,
+                            format="%Y-%m-%d %H:%M:%S",
                         ),
                         alt.Tooltip(
                             "flow_count:Q",
@@ -577,8 +636,8 @@ def show_live_flows():
                     tooltip=[
                         alt.Tooltip(
                             "minute:T",
-                            title="Minute",
-                            format="%Y-%m-%d %H:%M",
+                            title=bucket_label,
+                            format="%Y-%m-%d %H:%M:%S",
                         ),
                         alt.Tooltip(
                             "flow_count:Q",
@@ -601,8 +660,8 @@ def show_live_flows():
                     tooltip=[
                         alt.Tooltip(
                             "minute:T",
-                            title="Minute",
-                            format="%Y-%m-%d %H:%M",
+                            title=bucket_label,
+                            format="%Y-%m-%d %H:%M:%S",
                         ),
                         alt.Tooltip(
                             "flow_count:Q",
@@ -637,11 +696,6 @@ def show_live_flows():
         else:
             st.info("No network activity available yet.")
 
-        st.caption(
-            "Time range is relative to the latest recorded flow. "
-            "Chart uses the latest 1,000 stored flows."
-        )
-
         st.divider()
 
         st.subheader("Network Traffic Statistics")
@@ -663,198 +717,6 @@ def show_live_flows():
                 "port",
                 "Destination Port",
             )
-
-        st.divider()
-
-        st.subheader("IP Address Statistics")
-
-        ip_col1, ip_col2 = st.columns(2)
-
-        with ip_col1:
-            st.markdown("**Top Source IPs**")
-            compact_bar_chart(
-                source_stats,
-                "src_ip",
-                "Source IP",
-            )
-
-        with ip_col2:
-            st.markdown("**Top Destination IPs**")
-            compact_bar_chart(
-                destination_stats,
-                "dst_ip",
-                "Destination IP",
-            )
-
-    with explorer_tab:
-        st.subheader("Flow Explorer")
-
-        # Interactive filters
-        col1, col2, col3, col4 = st.columns(4)
-
-        with col1:
-            src_filter = st.text_input(
-                "Source IP",
-                placeholder="e.g. 10.10.50.10"
-            ).strip()
-
-        with col2:
-            dst_filter = st.text_input(
-                "Destination IP",
-                placeholder="e.g. 10.10.50.20"
-            ).strip()
-
-        with col3:
-            protocol_filter = st.selectbox(
-                "Protocol",
-                ["All", "TCP", "UDP", "ICMP"]
-            )
-
-        with col4:
-            port_filter = st.text_input(
-                "Destination Port",
-                placeholder="All ports"
-            ).strip()
-
-        # Build a parameterized SQLite query
-        conditions = []
-        params = []
-
-        if src_filter:
-            conditions.append("instr(src_ip, ?) > 0")
-            params.append(src_filter)
-
-        if dst_filter:
-            conditions.append("instr(dst_ip, ?) > 0")
-            params.append(dst_filter)
-
-        protocol_map = {
-            "TCP": 6,
-            "UDP": 17,
-            "ICMP": 1,
-        }
-
-        if protocol_filter != "All":
-            conditions.append("protocol = ?")
-            params.append(protocol_map[protocol_filter])
-
-        if port_filter:
-            try:
-                port = int(port_filter)
-                if not 0 <= port <= 65535:
-                    raise ValueError
-            except ValueError:
-                st.warning(
-                    "Destination port must be between 0 and 65535."
-                )
-                return
-
-            conditions.append("dst_port = ?")
-            params.append(port)
-
-        where_clause = (
-            " WHERE " + " AND ".join(conditions)
-            if conditions else ""
-        )
-
-        # Retrieve matching flows from SQLite
-        with closing(connect_filtered_flows()) as db:
-            matching_count = db.execute(
-                f"SELECT COUNT(*) FROM flows{where_clause}",
-                params
-            ).fetchone()[0]
-
-            filtered_flows = pd.read_sql_query(
-                f"""
-                SELECT
-                    id,
-                    timestamp,
-                    src_ip,
-                    dst_ip,
-                    src_port,
-                    dst_port,
-                    protocol,
-                    received_at
-                FROM flows
-                {where_clause}
-                ORDER BY id DESC
-                LIMIT 100
-                """,
-                db,
-                params=params
-            )
-
-        st.caption(
-            f"Showing {len(filtered_flows)} "
-            f"of {matching_count} matching flows"
-        )
-
-
-        st.dataframe(
-            filtered_flows,
-            width="stretch",
-            hide_index=True,
-        )
-
-        if not filtered_flows.empty:
-            st.download_button(
-                label="Download Displayed Flows (CSV)",
-                data=filtered_flows.to_csv(
-                    index=False
-                ).encode("utf-8"),
-                file_name="network_flows.csv",
-                mime="text/csv",
-            )
-
-
-        st.divider()
-
-        with st.expander("🔍 Inspect Flow Details", expanded=False):
-
-            if filtered_flows.empty:
-                st.info("No flows available for inspection.")
-
-            else:
-                flow_ids = filtered_flows["id"].tolist()
-
-                selected_id = st.selectbox(
-                    "Select a flow to inspect",
-                    options=flow_ids,
-                    index=None,
-                    placeholder="Choose a flow ID",
-                    format_func=lambda flow_id: f"Flow #{flow_id}",
-                )
-
-                if selected_id is not None:
-                    with closing(connect_filtered_flows()) as db:
-                        result = db.execute(
-                            """
-                            SELECT features_json
-                            FROM flows
-                            WHERE id = ?
-                            """,
-                            (int(selected_id),),
-                        ).fetchone()
-
-                    if result is None:
-                        st.warning("Selected flow no longer exists.")
-
-                    else:
-                        features = json.loads(result[0])
-
-                        info1, info2 = st.columns(2)
-
-                        with info1:
-                            st.metric("Flow ID", selected_id)
-
-                        with info2:
-                            st.metric(
-                                "Extracted Features",
-                                len(features),
-                            )
-
-                        st.json(features, expanded=False)
-
 
     with detection_tab:
         show_ai_detection()
