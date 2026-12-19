@@ -199,6 +199,9 @@ def check_database():
             }
 
             missing = columns - actual
+            if table == "flow_predictions":
+                # Startup adds this nullable score column to older databases.
+                missing.discard("random_forest_score")
 
             if missing:
                 raise RuntimeError(
